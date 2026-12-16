@@ -9,6 +9,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -22,6 +23,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  ExternalLink,
   KeyRound,
   Lock,
   LogOut,
@@ -70,6 +72,46 @@ function evaluatePasswordStrength(pwd: string): PasswordRule[] {
   ];
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function derivePbkdf2Hex(password: string, saltHex: string): Promise<string> {
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const saltBytes = new Uint8Array(
+    (saltHex.match(/.{1,2}/g) || []).map((byte) => parseInt(byte, 16))
+  );
+  const bits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 120000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 const EMPTY_FORM: AnnonceFormInput = {
   title: '',
   category: 'Relaxant',
@@ -88,22 +130,27 @@ const EMPTY_FORM: AnnonceFormInput = {
   womenOnlyNotice: 'Réservé exclusivement aux femmes · Cadre discret',
 };
 
-export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void }) {
-  // Layer 1: Server-verified strong password session (held ONLY in React memory)
-  const [bearerToken, setBearerToken] = useState<string | null>(null);
-  const [staticHostMode, setStaticHostMode] = useState<boolean>(false);
-  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
-  const [envManaged, setEnvManaged] = useState<boolean>(false);
-  const [statusLoading, setStatusLoading] = useState<boolean>(true);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
+interface SecondaryLockConfig {
+  enabled: boolean;
+  saltHex: string;
+  hashHex: string;
+}
 
-  // Layer 2: Firebase Google Auth (owner email verification for Firestore Rules)
+export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void }) {
+  // Primary Auth: Firebase Google Auth restricted to ADMIN_EMAIL
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Optional Secondary Strong-Password Lock (stored hashed in /adminSecurity/lock)
+  const [lockLoading, setLockLoading] = useState(false);
+  const [lockConfig, setLockConfig] = useState<SecondaryLockConfig | null>(null);
+  const [lockUnlocked, setLockUnlocked] = useState(false);
+  const [unlockInput, setUnlockInput] = useState('');
+  const [showUnlockPwd, setShowUnlockPwd] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<'annonces' | 'editor' | 'security'>('annonces');
@@ -119,43 +166,19 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
 
-  // Change password state
-  const [oldPwd, setOldPwd] = useState('');
-  const [newPwd, setNewPwd] = useState('');
-  const [pwdFeedback, setPwdFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  // Security tab strong password setup state
+  const [newLockPwd, setNewLockPwd] = useState('');
+  const [confirmLockPwd, setConfirmLockPwd] = useState('');
+  const [showNewLockPwd, setShowNewLockPwd] = useState(false);
+  const [securityFeedback, setSecurityFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [securityBusy, setSecurityBusy] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/admin/status')
-      .then(async (res) => {
-        const ct = res.headers.get('content-type') || '';
-        if (!res.ok || !ct.includes('application/json')) {
-          if (!active) return;
-          setStaticHostMode(true);
-          return;
-        }
-        const data = (await res.json()) as { needsSetup?: boolean; envManaged?: boolean };
-        if (!active) return;
-        setNeedsSetup(Boolean(data.needsSetup));
-        setEnvManaged(Boolean(data.envManaged));
-      })
-      .catch(() => {
-        if (!active) return;
-        setStaticHostMode(true);
-      })
-      .finally(() => {
-        if (active) setStatusLoading(false);
-      });
-
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
     });
-
-    return () => {
-      active = false;
-      unsub();
-    };
+    return unsub;
   }, []);
 
   const isAuthorizedFirebaseAdmin =
@@ -163,8 +186,47 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     Boolean(firebaseUser?.emailVerified) &&
     firebaseUser?.email === ADMIN_EMAIL;
 
-  const isPasswordStepDone = Boolean(bearerToken) || staticHostMode;
-  const isFullyUnlocked = isPasswordStepDone && authReady && isAuthorizedFirebaseAdmin;
+  // Check optional secondary password lock in Firestore once Firebase owner is authenticated
+  useEffect(() => {
+    let active = true;
+    async function checkSecondaryLock() {
+      if (!authReady || !isAuthorizedFirebaseAdmin) {
+        setLockConfig(null);
+        setLockUnlocked(false);
+        return;
+      }
+      setLockLoading(true);
+      const path = 'adminSecurity/lock';
+      try {
+        const snap = await getDoc(doc(db, 'adminSecurity', 'lock'));
+        if (!active) return;
+        if (!snap.exists()) {
+          setLockConfig(null);
+          setLockUnlocked(true);
+        } else {
+          const data = snap.data();
+          const enabled = Boolean(data.enabled);
+          setLockConfig({
+            enabled,
+            saltHex: String(data.saltHex || ''),
+            hashHex: String(data.hashHex || ''),
+          });
+          setLockUnlocked(!enabled);
+        }
+      } catch (err) {
+        if (!active) return;
+        handleFirestoreError(err, OperationType.GET, path);
+      } finally {
+        if (active) setLockLoading(false);
+      }
+    }
+    void checkSecondaryLock();
+    return () => {
+      active = false;
+    };
+  }, [authReady, isAuthorizedFirebaseAdmin]);
+
+  const isFullyUnlocked = authReady && isAuthorizedFirebaseAdmin && !lockLoading && lockUnlocked;
 
   const loadAdminAnnonces = async () => {
     if (!isAuthorizedFirebaseAdmin) return;
@@ -208,90 +270,32 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     }
   }, [isFullyUnlocked]);
 
-  const handleBootstrapPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    if (passwordInput !== confirmPasswordInput) {
-      setAuthError('Les deux mots de passe ne correspondent pas.');
-      return;
-    }
-    const rules = evaluatePasswordStrength(passwordInput);
-    if (rules.some((r) => !r.passed)) {
-      setAuthError('Votre mot de passe doit satisfaire tous les critères de sécurité.');
-      return;
-    }
-
-    setAuthBusy(true);
-    try {
-      const res = await fetch('/api/admin/bootstrap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Échec de la création du mot de passe.');
-        return;
-      }
-      setBearerToken(data.token);
-      setNeedsSetup(false);
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-    } catch {
-      setAuthError('Erreur réseau lors de la configuration.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handlePasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Mot de passe incorrect.');
-        return;
-      }
-      setBearerToken(data.token);
-      setPasswordInput('');
-    } catch {
-      setAuthError('Erreur réseau lors de la vérification.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleGoogleSignIn = async () => {
     setAuthError(null);
+    setUnauthorizedDomain(null);
     setAuthBusy(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user.email !== ADMIN_EMAIL || !result.user.emailVerified) {
         await signOut(auth);
         setAuthError(
-          `Accès refusé pour ${result.user.email || 'ce compte'}. Seul le compte propriétaire autorisé peut accéder à l’administration.`
+          `Accès refusé pour ${result.user.email || 'ce compte'}. Seul le compte propriétaire (${ADMIN_EMAIL}) est autorisé.`
         );
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+        setUnauthorizedDomain(host);
         setAuthError(
-          `Domaine non autorisé (${host}). Ajoutez « ${host} » dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`
+          `Le domaine « ${host} » n’est pas encore autorisé dans Firebase Authentication.`
         );
       } else if (code === 'auth/popup-blocked') {
         setAuthError(
-          'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les popups pour ce site et réessayez.'
+          'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les popups pour ce site puis cliquez de nouveau.'
         );
       } else if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Fenêtre de connexion fermée avant validation. Cliquez sur Confirmer avec Google pour réessayer.');
+        setAuthError('Fenêtre fermée avant la fin de la connexion. Cliquez sur le bouton ci-dessous pour réessayer.');
       } else {
         setAuthError(err instanceof Error ? err.message : 'Échec de la connexion Google.');
       }
@@ -300,8 +304,106 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     }
   };
 
+  const handleSwitchGoogleAccount = async () => {
+    setAuthError(null);
+    await signOut(auth);
+    await handleGoogleSignIn();
+  };
+
+  const handleVerifySecondaryLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lockConfig) return;
+    setUnlockError(null);
+    try {
+      const attemptHex = await derivePbkdf2Hex(unlockInput, lockConfig.saltHex);
+      if (!constantTimeEqualHex(attemptHex, lockConfig.hashHex)) {
+        setUnlockError('Mot de passe fort incorrect.');
+        return;
+      }
+      setUnlockInput('');
+      setLockUnlocked(true);
+    } catch {
+      setUnlockError('Erreur lors de la vérification du mot de passe.');
+    }
+  };
+
+  const handleResetSecondaryLockViaGoogle = async () => {
+    setUnlockError(null);
+    try {
+      const res = await signInWithPopup(auth, googleProvider);
+      if (res.user.email !== ADMIN_EMAIL || !res.user.emailVerified) {
+        setUnlockError(`Compte requis : ${ADMIN_EMAIL}`);
+        return;
+      }
+      await deleteDoc(doc(db, 'adminSecurity', 'lock'));
+      setLockConfig(null);
+      setLockUnlocked(true);
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Réinitialisation impossible.');
+    }
+  };
+
+  const handleSaveSecondaryPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecurityFeedback(null);
+    if (newLockPwd !== confirmLockPwd) {
+      setSecurityFeedback({ type: 'error', text: 'Les deux mots de passe ne correspondent pas.' });
+      return;
+    }
+    const rules = evaluatePasswordStrength(newLockPwd);
+    if (rules.some((r) => !r.passed)) {
+      setSecurityFeedback({
+        type: 'error',
+        text: 'Le mot de passe doit respecter tous les critères de force.',
+      });
+      return;
+    }
+
+    setSecurityBusy(true);
+    const path = 'adminSecurity/lock';
+    try {
+      const saltBytes = window.crypto.getRandomValues(new Uint8Array(16));
+      const saltHex = bytesToHex(saltBytes);
+      const hashHex = await derivePbkdf2Hex(newLockPwd, saltHex);
+      await setDoc(doc(db, 'adminSecurity', 'lock'), {
+        enabled: true,
+        saltHex,
+        hashHex,
+        updatedAt: serverTimestamp(),
+      });
+      setLockConfig({ enabled: true, saltHex, hashHex });
+      setNewLockPwd('');
+      setConfirmLockPwd('');
+      setSecurityFeedback({
+        type: 'success',
+        text: 'Verrouillage par mot de passe fort activé avec succès.',
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
+  const handleDisableSecondaryPassword = async () => {
+    setSecurityBusy(true);
+    const path = 'adminSecurity/lock';
+    try {
+      await deleteDoc(doc(db, 'adminSecurity', 'lock'));
+      setLockConfig(null);
+      setSecurityFeedback({
+        type: 'success',
+        text: 'Mot de passe supplémentaire désactivé. L’accès reste protégé par votre compte Google propriétaire.',
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
   const handleFullLogout = async () => {
-    setBearerToken(null);
+    setLockUnlocked(false);
     if (firebaseUser) {
       await signOut(auth);
     }
@@ -467,42 +569,6 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bearerToken) return;
-    setPwdFeedback(null);
-
-    const rules = evaluatePasswordStrength(newPwd);
-    if (rules.some((r) => !r.passed)) {
-      setPwdFeedback({
-        type: 'error',
-        text: 'Le nouveau mot de passe ne respecte pas tous les critères de force.',
-      });
-      return;
-    }
-
-    try {
-      const res = await fetch('/api/admin/change-password', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
-        body: JSON.stringify({ currentPassword: oldPwd, newPassword: newPwd }),
-      });
-      const data = (await res.json()) as { message?: string; error?: string };
-      if (!res.ok) {
-        setPwdFeedback({ type: 'error', text: data.error || 'Modification refusée.' });
-        return;
-      }
-      setPwdFeedback({ type: 'success', text: data.message || 'Mot de passe mis à jour.' });
-      setOldPwd('');
-      setNewPwd('');
-    } catch {
-      setPwdFeedback({ type: 'error', text: 'Erreur réseau.' });
-    }
-  };
-
   const filteredList = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return annonces.filter((item) => {
@@ -528,10 +594,8 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     return { total, published, drafts, avgPrice };
   }, [annonces]);
 
-  // GATE VIEW (Not unlocked yet)
+  // GATE VIEW
   if (!isFullyUnlocked) {
-    const rules = evaluatePasswordStrength(passwordInput);
-
     return (
       <div className="min-h-screen bg-[#FAF9F6] text-[#1C1B18] flex flex-col justify-between p-6">
         <div>
@@ -548,194 +612,126 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
         <div className="max-w-md w-full mx-auto bg-white border border-stone-200 rounded-xl p-8">
           <div className="flex items-center gap-2.5 text-[#2F4A3B] mb-4">
             <Lock className="w-5 h-5" />
-            <span className="text-xs font-semibold">Accès Administrateur Protégé</span>
+            <span className="text-xs font-semibold">Espace Praticien Privé</span>
           </div>
 
-          {statusLoading ? (
+          {!authReady || lockLoading ? (
             <div className="py-8 text-center text-sm text-[#5C5850]">
-              Vérification de l’état de sécurité...
+              Vérification de votre session...
             </div>
-          ) : !isPasswordStepDone ? (
-            needsSetup ? (
-              <form onSubmit={handleBootstrapPassword} className="space-y-4">
-                <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
-                  Définir votre mot de passe fort
-                </h1>
-                <p className="text-xs text-[#5C5850] leading-relaxed">
-                  Première connexion : créez un mot de passe fort unique. Vous serez la seule
-                  personne à pouvoir publier, modifier ou supprimer vos annonces.
-                </p>
-
-                <div>
-                  <label htmlFor="setup-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
-                    Nouveau mot de passe fort
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="setup-pwd"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 pr-10 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F4A3B]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((p) => !p)}
-                      aria-label={showPassword ? 'Masquer' : 'Afficher'}
-                      className="absolute right-2.5 top-2.5 text-[#5C5850] hover:text-[#1C1B18]"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <ul className="space-y-1 text-xs">
-                  {rules.map((rule) => (
-                    <li
-                      key={rule.label}
-                      className={`flex items-center gap-2 ${
-                        rule.passed ? 'text-emerald-700' : 'text-[#5C5850]'
-                      }`}
-                    >
-                      <Check
-                        className={`w-3.5 h-3.5 ${rule.passed ? 'opacity-100' : 'opacity-30'}`}
-                      />
-                      <span>{rule.label}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <div>
-                  <label htmlFor="confirm-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
-                    Confirmer le mot de passe
-                  </label>
-                  <input
-                    id="confirm-pwd"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="new-password"
-                    value={confirmPasswordInput}
-                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F4A3B]"
-                  />
-                </div>
-
-                {authError && (
-                  <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-                    {authError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={authBusy}
-                  className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
-                >
-                  {authBusy ? 'Enregistrement...' : 'Verrouiller et accéder'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handlePasswordLogin} className="space-y-4">
-                <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
-                  Connexion Administrateur
-                </h1>
-                <p className="text-xs text-[#5C5850] leading-relaxed">
-                  Étape 1 / 2 : Saisissez votre mot de passe fort administrateur pour déverrouiller
-                  l’espace de gestion des annonces.
-                </p>
-                {envManaged && (
-                  <p className="text-[11px] text-[#5C5850] bg-[#F3F1EC] border border-stone-200 rounded-lg px-3 py-2">
-                    Mot de passe configuré via la variable secrète <span className="font-mono-tabular">ADMIN_PASSWORD</span>.
-                  </p>
-                )}
-
-                <div>
-                  <label htmlFor="login-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
-                    Mot de passe administrateur
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="login-pwd"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="current-password"
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 pr-10 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F4A3B]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((p) => !p)}
-                      aria-label={showPassword ? 'Masquer' : 'Afficher'}
-                      className="absolute right-2.5 top-2.5 text-[#5C5850] hover:text-[#1C1B18]"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {authError && (
-                  <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-                    {authError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={authBusy}
-                  className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
-                >
-                  {authBusy ? 'Vérification...' : 'Continuer'}
-                </button>
-              </form>
-            )
-          ) : (
+          ) : !isAuthorizedFirebaseAdmin ? (
             <div className="space-y-4">
-              {bearerToken && (
-                <div className="flex items-center gap-2 text-emerald-700 text-xs font-medium bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>Mot de passe fort vérifié</span>
-                </div>
-              )}
-
               <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
-                Validation propriétaire
+                Connexion Propriétaire
               </h1>
               <p className="text-xs text-[#5C5850] leading-relaxed">
-                {staticHostMode
-                  ? 'Confirmez votre identité avec votre compte Google propriétaire ('
-                  : 'Étape 2 / 2 : Confirmez votre identité avec votre compte Google propriétaire ('}
-                <span className="font-mono-tabular text-[#1C1B18]">{ADMIN_EMAIL}</span>) afin
-                d’autoriser les écritures sécurisées dans la base de données.
+                Connectez-vous en un clic avec votre compte Google administrateur (
+                <span className="font-mono-tabular text-[#1C1B18]">{ADMIN_EMAIL}</span>) pour
+                publier et gérer vos annonces de massage.
               </p>
 
               {firebaseUser && !isAuthorizedFirebaseAdmin && (
                 <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    Compte non autorisé ({firebaseUser.email}). Déconnectez-vous et utilisez{' '}
+                    Compte connecté ({firebaseUser.email}) non autorisé. Veuillez utiliser{' '}
                     {ADMIN_EMAIL}.
                   </span>
                 </div>
               )}
 
               {authError && (
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-3 space-y-2">
+                  <p>{authError}</p>
+                  {unauthorizedDomain && (
+                    <a
+                      href="https://console.firebase.google.com/project/gen-lang-client-0262975711/authentication/settings"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold underline text-[#2F4A3B]"
+                    >
+                      <span>Ouvrir Domaines autorisés Firebase</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {firebaseUser && !isAuthorizedFirebaseAdmin ? (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleSwitchGoogleAccount}
+                  className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  {authBusy ? 'Connexion...' : `Changer pour ${ADMIN_EMAIL}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleGoogleSignIn}
+                  className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  {authBusy ? 'Connexion en cours...' : 'Se connecter avec Google'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={handleVerifySecondaryLock} className="space-y-4">
+              <div className="flex items-center gap-2 text-emerald-700 text-xs font-medium bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Compte propriétaire vérifié ({firebaseUser?.email})</span>
+              </div>
+
+              <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
+                Mot de passe fort
+              </h1>
+              <p className="text-xs text-[#5C5850] leading-relaxed">
+                Saisissez votre mot de passe personnel pour déverrouiller l’éditeur d’annonces.
+              </p>
+
+              <div className="relative">
+                <input
+                  type={showUnlockPwd ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={unlockInput}
+                  onChange={(e) => setUnlockInput(e.target.value)}
+                  placeholder="Votre mot de passe fort"
+                  className="w-full px-3.5 py-2.5 pr-10 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F4A3B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockPwd((p) => !p)}
+                  aria-label={showUnlockPwd ? 'Masquer' : 'Afficher'}
+                  className="absolute right-2.5 top-2.5 text-[#5C5850] hover:text-[#1C1B18]"
+                >
+                  {showUnlockPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {unlockError && (
                 <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-                  {authError}
+                  {unlockError}
                 </div>
               )}
 
               <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
-                className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
+                type="submit"
+                className="w-full py-2.5 text-sm font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] rounded-lg transition-colors"
               >
-                {authBusy ? 'Connexion...' : 'Confirmer avec Google'}
+                Déverrouiller le tableau de bord
               </button>
-            </div>
+
+              <button
+                type="button"
+                onClick={handleResetSecondaryLockViaGoogle}
+                className="w-full text-center text-xs text-[#5C5850] hover:text-[#1C1B18] underline"
+              >
+                Mot de passe oublié ? Réinitialiser via Google
+              </button>
+            </form>
           )}
         </div>
 
@@ -794,7 +790,7 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
             <button
               type="button"
               onClick={() => {
-                setPwdFeedback(null);
+                setSecurityFeedback(null);
                 setActiveTab('security');
               }}
               className={`w-full text-left px-3.5 py-2 text-sm font-medium rounded-lg transition-colors flex items-center gap-2 ${
@@ -1409,92 +1405,107 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
             <div className="bg-white border border-stone-200 rounded-xl p-6 sm:p-8 max-w-xl space-y-6">
               <div>
                 <h2 className="font-display text-2xl font-semibold text-[#1C1B18]">
-                  Protection de l’espace administrateur
+                  Sécurité & Mot de passe fort optionnel
                 </h2>
                 <p className="text-xs text-[#5C5850] mt-1 leading-relaxed">
-                  Votre tableau de bord est protégé par deux verrous indépendants : votre mot de
-                  passe fort vérifié côté serveur (hachage scrypt) et les règles Firestore
-                  réservées exclusivement à votre compte Google ({ADMIN_EMAIL}).
+                  Votre espace administrateur est protégé au niveau de la base de données
+                  uniquement pour votre compte Google ({ADMIN_EMAIL}). Vous pouvez en plus activer
+                  un mot de passe fort personnel ci-dessous.
                 </p>
               </div>
 
-              {staticHostMode ? (
-                <div className="text-xs bg-[#F3F1EC] border border-stone-200 rounded-lg p-4 text-[#1C1B18]">
-                  L’accès administrateur est protégé par votre compte Google vérifié ({ADMIN_EMAIL})
-                  et les règles de sécurité Firestore.
-                </div>
-              ) : envManaged ? (
-                <div className="text-xs bg-[#F3F1EC] border border-stone-200 rounded-lg p-4 text-[#1C1B18]">
-                  Votre mot de passe administrateur est actuellement défini via le secret serveur{' '}
-                  <span className="font-mono-tabular font-medium">ADMIN_PASSWORD</span>. Vous
-                  pouvez le modifier dans les paramètres Secrets de votre projet.
-                </div>
-              ) : (
-                <form onSubmit={handleChangePassword} className="space-y-4">
-                  <div>
-                    <label htmlFor="old-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
-                      Mot de passe actuel
-                    </label>
+              <form onSubmit={handleSaveSecondaryPassword} className="space-y-4">
+                <div>
+                  <label htmlFor="new-lock-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
+                    {lockConfig?.enabled ? 'Modifier le mot de passe fort' : 'Définir un mot de passe fort'}
+                  </label>
+                  <div className="relative">
                     <input
-                      id="old-pwd"
-                      type="password"
+                      id="new-lock-pwd"
+                      type={showNewLockPwd ? 'text' : 'password'}
                       required
-                      value={oldPwd}
-                      onChange={(e) => setOldPwd(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg"
+                      value={newLockPwd}
+                      onChange={(e) => setNewLockPwd(e.target.value)}
+                      className="w-full px-3.5 py-2.5 pr-10 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewLockPwd((p) => !p)}
+                      aria-label={showNewLockPwd ? 'Masquer' : 'Afficher'}
+                      className="absolute right-2.5 top-2.5 text-[#5C5850] hover:text-[#1C1B18]"
+                    >
+                      {showNewLockPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
+                </div>
 
-                  <div>
-                    <label htmlFor="new-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
-                      Nouveau mot de passe fort
-                    </label>
-                    <input
-                      id="new-pwd"
-                      type="password"
-                      required
-                      value={newPwd}
-                      onChange={(e) => setNewPwd(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg"
-                    />
-                  </div>
+                <div>
+                  <label htmlFor="confirm-lock-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
+                    Confirmer le mot de passe fort
+                  </label>
+                  <input
+                    id="confirm-lock-pwd"
+                    type={showNewLockPwd ? 'text' : 'password'}
+                    required
+                    value={confirmLockPwd}
+                    onChange={(e) => setConfirmLockPwd(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-stone-300 rounded-lg"
+                  />
+                </div>
 
-                  <ul className="space-y-1 text-xs">
-                    {evaluatePasswordStrength(newPwd).map((rule) => (
-                      <li
-                        key={rule.label}
-                        className={`flex items-center gap-2 ${
-                          rule.passed ? 'text-emerald-700' : 'text-[#5C5850]'
-                        }`}
-                      >
-                        <Check
-                          className={`w-3.5 h-3.5 ${rule.passed ? 'opacity-100' : 'opacity-30'}`}
-                        />
-                        <span>{rule.label}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {pwdFeedback && (
-                    <div
-                      className={`text-xs rounded-lg px-3.5 py-2.5 border ${
-                        pwdFeedback.type === 'error'
-                          ? 'bg-red-50 border-red-200 text-red-700'
-                          : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                <ul className="space-y-1 text-xs">
+                  {evaluatePasswordStrength(newLockPwd).map((rule) => (
+                    <li
+                      key={rule.label}
+                      className={`flex items-center gap-2 ${
+                        rule.passed ? 'text-emerald-700' : 'text-[#5C5850]'
                       }`}
                     >
-                      {pwdFeedback.text}
-                    </div>
-                  )}
+                      <Check
+                        className={`w-3.5 h-3.5 ${rule.passed ? 'opacity-100' : 'opacity-30'}`}
+                      />
+                      <span>{rule.label}</span>
+                    </li>
+                  ))}
+                </ul>
 
+                {securityFeedback && (
+                  <div
+                    className={`text-xs rounded-lg px-3.5 py-2.5 border ${
+                      securityFeedback.type === 'error'
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    }`}
+                  >
+                    {securityFeedback.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="submit"
-                    className="px-5 py-2.5 text-xs font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] rounded-lg transition-colors"
+                    disabled={securityBusy}
+                    className="px-5 py-2.5 text-xs font-semibold text-white bg-[#2F4A3B] hover:bg-[#23382C] disabled:opacity-50 rounded-lg transition-colors"
                   >
-                    Mettre à jour le mot de passe
+                    {securityBusy
+                      ? 'Enregistrement...'
+                      : lockConfig?.enabled
+                        ? 'Mettre à jour le mot de passe'
+                        : 'Activer le verrou mot de passe'}
                   </button>
-                </form>
-              )}
+
+                  {lockConfig?.enabled && (
+                    <button
+                      type="button"
+                      disabled={securityBusy}
+                      onClick={handleDisableSecondaryPassword}
+                      className="px-4 py-2.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
+                    >
+                      Désactiver ce verrou
+                    </button>
+                  )}
+                </div>
+              </form>
             </div>
           )}
         </main>

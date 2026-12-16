@@ -93,6 +93,15 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidAdminSecurity(data) {
+      return data.keys().hasAll(['enabled', 'saltHex', 'hashHex', 'updatedAt']) &&
+        data.keys().hasOnly(['enabled', 'saltHex', 'hashHex', 'updatedAt']) &&
+        data.enabled is bool &&
+        data.saltHex is string && data.saltHex.size() >= 16 && data.saltHex.size() <= 64 &&
+        data.hashHex is string && data.hashHex.size() >= 32 && data.hashHex.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
     match /annonces/{annonceId} {
       allow get: if isValidId(annonceId) && (existing().published == true || isAdmin());
       allow list: if resource.data.published == true || isAdmin();
@@ -128,6 +137,16 @@ service cloud.firestore {
     match /admins/{adminUid} {
       allow get: if isAdmin() && isValidId(adminUid);
       allow list, write: if false;
+    }
+
+    match /adminSecurity/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(docId) &&
+        isValidAdminSecurity(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(docId);
     }
   }
 }

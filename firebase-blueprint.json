@@ -110,6 +110,31 @@
         }
       },
       "required": ["role"]
+    },
+    "AdminSecurity": {
+      "title": "AdminSecurity",
+      "description": "Verrou de mot de passe fort optionnel chiffré pour le propriétaire",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "saltHex": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "hashHex": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["enabled", "saltHex", "hashHex", "updatedAt"]
     }
   },
   "firestore": {
@@ -120,6 +145,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Registre restreint des administrateurs habilités"
+    },
+    "/adminSecurity/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurity" },
+      "description": "Configuration du verrou secondaire par mot de passe fort pour l'administrateur"
     }
   }
 }
