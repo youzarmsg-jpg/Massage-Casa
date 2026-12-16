@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "Annonce": {
+      "title": "Annonce",
+      "description": "Annonce de prestation de massage bien-être réservée exclusivement aux femmes à Casablanca.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Titre de la séance de massage",
+          "minLength": 4,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Catégorie de massage",
+          "enum": ["Relaxant", "Drainage", "Sportif", "Prénatal", "Domicile"]
+        },
+        "description": {
+          "type": "string",
+          "description": "Description détaillée de la prestation et des bienfaits",
+          "minLength": 20,
+          "maxLength": 1200
+        },
+        "benefits": {
+          "type": "array",
+          "description": "Liste courte des points forts de la séance (maximum 6)"
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Durée de la séance en minutes (30 à 180)"
+        },
+        "priceMad": {
+          "type": "number",
+          "description": "Tarif en dirhams marocains (MAD)"
+        },
+        "neighborhood": {
+          "type": "string",
+          "description": "Quartier ou zone desservie à Casablanca",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "serviceMode": {
+          "type": "string",
+          "description": "Lieu de la séance",
+          "enum": ["Studio Privé", "À Domicile", "Studio & Domicile"]
+        },
+        "imageKey": {
+          "type": "string",
+          "description": "Visuel éditorial associé à l'annonce",
+          "enum": ["argan", "drainage", "sportif", "hero"]
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Visibilité publique de l'annonce"
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Mise en avant sur la vitrine"
+        },
+        "womenOnlyNotice": {
+          "type": "string",
+          "description": "Mention d'exclusivité féminine",
+          "minLength": 5,
+          "maxLength": 140
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "UID Firebase de l'administrateur auteur",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de création"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de dernière modification"
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "description",
+        "durationMinutes",
+        "priceMad",
+        "neighborhood",
+        "serviceMode",
+        "imageKey",
+        "published",
+        "featured",
+        "womenOnlyNotice",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Compte administrateur autorisé",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/annonces/{annonceId}": {
+      "schema": { "$ref": "#/entities/Annonce" },
+      "description": "Annonces de massage pour femmes à Casablanca publiées par l'administrateur"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registre restreint des administrateurs habilités"
+    }
+  }
+}

@@ -1,0 +1,133 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email == 'youzarmsg@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidBenefits(data) {
+      return !('benefits' in data) || (
+        data.benefits is list &&
+        data.benefits.size() <= 6 &&
+        (data.benefits.size() == 0 || (data.benefits[0] is string && data.benefits[0].size() >= 2 && data.benefits[0].size() <= 120))
+      );
+    }
+
+    function isValidAnnonce(data) {
+      return data.keys().hasAll([
+        'title',
+        'category',
+        'description',
+        'durationMinutes',
+        'priceMad',
+        'neighborhood',
+        'serviceMode',
+        'imageKey',
+        'published',
+        'featured',
+        'womenOnlyNotice',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title',
+        'category',
+        'description',
+        'benefits',
+        'durationMinutes',
+        'priceMad',
+        'neighborhood',
+        'serviceMode',
+        'imageKey',
+        'published',
+        'featured',
+        'womenOnlyNotice',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.title is string && data.title.size() >= 4 && data.title.size() <= 100 &&
+      data.category in ['Relaxant', 'Drainage', 'Sportif', 'Prénatal', 'Domicile'] &&
+      data.description is string && data.description.size() >= 20 && data.description.size() <= 1200 &&
+      isValidBenefits(data) &&
+      data.durationMinutes is number && data.durationMinutes >= 30 && data.durationMinutes <= 180 &&
+      data.priceMad is number && data.priceMad >= 150 && data.priceMad <= 3000 &&
+      data.neighborhood is string && data.neighborhood.size() >= 2 && data.neighborhood.size() <= 80 &&
+      data.serviceMode in ['Studio Privé', 'À Domicile', 'Studio & Domicile'] &&
+      data.imageKey in ['argan', 'drainage', 'sportif', 'hero'] &&
+      data.published is bool &&
+      data.featured is bool &&
+      data.womenOnlyNotice is string && data.womenOnlyNotice.size() >= 5 && data.womenOnlyNotice.size() <= 140 &&
+      isValidId(data.authorUid) &&
+      data.authorUid == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /annonces/{annonceId} {
+      allow get: if isValidId(annonceId) && (existing().published == true || isAdmin());
+      allow list: if resource.data.published == true || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(annonceId) &&
+        isValidAnnonce(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(annonceId) &&
+        isValidAnnonce(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'category',
+          'description',
+          'benefits',
+          'durationMinutes',
+          'priceMad',
+          'neighborhood',
+          'serviceMode',
+          'imageKey',
+          'published',
+          'featured',
+          'womenOnlyNotice',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(annonceId);
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isAdmin() && isValidId(adminUid);
+      allow list, write: if false;
+    }
+  }
+}

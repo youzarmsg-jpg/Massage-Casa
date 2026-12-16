@@ -1,0 +1,8 @@
+{
+  "name": "Maison Séréna Casablanca",
+  "description": "Plateforme de massage bien-être exclusivement réservée aux femmes à Casablanca, avec réservation directe WhatsApp et tableau de bord administrateur sécurisé.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
