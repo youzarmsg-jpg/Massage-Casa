@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   Clock,
-  Lock,
   MapPin,
   ShieldCheck,
   Sparkles,
@@ -68,7 +67,7 @@ const CASABLANCA_ZONES = [
   { name: 'Gauthier & Racine', detail: 'Rendez-vous en journée et en soirée après le travail' },
   { name: 'Bourgogne & Oasis', detail: 'Massages relaxants, décontracturants et drainage lymphatique' },
   { name: 'Californie & Bouskoura', detail: 'Déplacement complet avec table de massage et huiles bio fournies' },
-  { name: 'Sidi Belyout & Centre', detail: 'Accueil sur rendez-vous confirmé et discrétion assurée' },
+  { name: 'CIL, Palmiers & Sidi Belyout', detail: 'Accueil sur rendez-vous confirmé et discrétion assurée' },
 ];
 
 const FAQ_ITEMS = [
@@ -90,7 +89,7 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function PublicShowcase({ onOpenAdmin }: { onOpenAdmin: () => void }) {
+export function PublicShowcase() {
   const [annonces, setAnnonces] = useState<Annonce[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -797,14 +796,6 @@ export function PublicShowcase({ onOpenAdmin }: { onOpenAdmin: () => void }) {
             >
               Contact WhatsApp
             </a>
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex items-center gap-1 text-stone-400 hover:text-[#1C1B18] transition-colors"
-            >
-              <Lock className="w-3 h-3" aria-hidden="true" />
-              <span>Espace Praticien</span>
-            </button>
           </div>
         </div>
       </footer>

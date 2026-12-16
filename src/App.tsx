@@ -7,45 +7,34 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicShowcase } from './components/PublicShowcase';
 
+function isAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.hash === '#admin' ||
+    window.location.pathname === '/admin' ||
+    window.location.pathname === '/admin/'
+  );
+}
+
 export default function App() {
   const [view, setView] = useState<'public' | 'admin'>(() =>
-    typeof window !== 'undefined' && window.location.hash === '#admin' ? 'admin' : 'public'
+    isAdminRoute() ? 'admin' : 'public'
   );
 
   useEffect(() => {
-    // Dynamically sync canonical link for SEO
-    const canonicalHref = window.location.origin + window.location.pathname;
-    let canonical = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
-    if (!canonical) {
-      canonical = document.createElement('link');
-      canonical.rel = 'canonical';
-      document.head.appendChild(canonical);
-    }
-    canonical.href = canonicalHref;
-
-    let ogUrl = document.querySelector('meta[property="og:url"]') as HTMLMetaElement | null;
-    if (!ogUrl) {
-      ogUrl = document.createElement('meta');
-      ogUrl.setAttribute('property', 'og:url');
-      document.head.appendChild(ogUrl);
-    }
-    ogUrl.content = canonicalHref;
-
-    const handleHashChange = () => {
-      setView(window.location.hash === '#admin' ? 'admin' : 'public');
+    const syncRoute = () => {
+      setView(isAdminRoute() ? 'admin' : 'public');
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
   }, []);
 
-  const openAdmin = () => {
-    window.history.replaceState(null, '', '#admin');
-    setView('admin');
-    window.scrollTo({ top: 0 });
-  };
-
   const backToPublic = () => {
-    window.history.replaceState(null, '', window.location.pathname);
+    window.history.replaceState(null, '', '/');
     setView('public');
     window.scrollTo({ top: 0 });
   };
@@ -55,7 +44,7 @@ export default function App() {
       {view === 'admin' ? (
         <AdminDashboard onBackToPublic={backToPublic} />
       ) : (
-        <PublicShowcase onOpenAdmin={openAdmin} />
+        <PublicShowcase />
       )}
     </ErrorBoundary>
   );

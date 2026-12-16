@@ -151,15 +151,15 @@ async function startServer() {
   app.use(express.json({ limit: '64kb' }));
 
   // SEO: robots.txt and sitemap.xml
-  app.get('/robots.txt', (req, res) => {
-    const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+  app.get('/robots.txt', (_req, res) => {
+    const baseUrl = (process.env.APP_URL || 'https://massage-casa.vercel.app').replace(/\/$/, '');
     res.type('text/plain').send(
-      `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${baseUrl.replace(/\/$/, '')}/sitemap.xml\n`
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`
     );
   });
 
-  app.get('/sitemap.xml', (req, res) => {
-    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+  app.get('/sitemap.xml', (_req, res) => {
+    const baseUrl = (process.env.APP_URL || 'https://massage-casa.vercel.app').replace(/\/$/, '');
     const lastmod = new Date().toISOString().split('T')[0];
     res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

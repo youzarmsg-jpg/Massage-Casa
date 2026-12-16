@@ -91,6 +91,7 @@ const EMPTY_FORM: AnnonceFormInput = {
 export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void }) {
   // Layer 1: Server-verified strong password session (held ONLY in React memory)
   const [bearerToken, setBearerToken] = useState<string | null>(null);
+  const [staticHostMode, setStaticHostMode] = useState<boolean>(false);
   const [needsSetup, setNeedsSetup] = useState<boolean>(false);
   const [envManaged, setEnvManaged] = useState<boolean>(false);
   const [statusLoading, setStatusLoading] = useState<boolean>(true);
@@ -126,15 +127,21 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
   useEffect(() => {
     let active = true;
     fetch('/api/admin/status')
-      .then((res) => res.json())
-      .then((data: { needsSetup?: boolean; envManaged?: boolean }) => {
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) {
+          if (!active) return;
+          setStaticHostMode(true);
+          return;
+        }
+        const data = (await res.json()) as { needsSetup?: boolean; envManaged?: boolean };
         if (!active) return;
         setNeedsSetup(Boolean(data.needsSetup));
         setEnvManaged(Boolean(data.envManaged));
       })
       .catch(() => {
         if (!active) return;
-        setAuthError('Impossible de joindre le serveur de sécurité.');
+        setStaticHostMode(true);
       })
       .finally(() => {
         if (active) setStatusLoading(false);
@@ -156,7 +163,8 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
     Boolean(firebaseUser?.emailVerified) &&
     firebaseUser?.email === ADMIN_EMAIL;
 
-  const isFullyUnlocked = Boolean(bearerToken) && authReady && isAuthorizedFirebaseAdmin;
+  const isPasswordStepDone = Boolean(bearerToken) || staticHostMode;
+  const isFullyUnlocked = isPasswordStepDone && authReady && isAuthorizedFirebaseAdmin;
 
   const loadAdminAnnonces = async () => {
     if (!isAuthorizedFirebaseAdmin) return;
@@ -533,7 +541,7 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
             <div className="py-8 text-center text-sm text-[#5C5850]">
               Vérification de l’état de sécurité...
             </div>
-          ) : !bearerToken ? (
+          ) : !isPasswordStepDone ? (
             needsSetup ? (
               <form onSubmit={handleBootstrapPassword} className="space-y-4">
                 <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
@@ -666,16 +674,20 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
             )
           ) : (
             <div className="space-y-4">
-              <div className="flex items-center gap-2 text-emerald-700 text-xs font-medium bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>Mot de passe fort vérifié</span>
-              </div>
+              {bearerToken && (
+                <div className="flex items-center gap-2 text-emerald-700 text-xs font-medium bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Mot de passe fort vérifié</span>
+                </div>
+              )}
 
               <h1 className="font-display text-3xl font-semibold text-[#1C1B18]">
                 Validation propriétaire
               </h1>
               <p className="text-xs text-[#5C5850] leading-relaxed">
-                Étape 2 / 2 : Confirmez votre identité avec votre compte Google propriétaire (
+                {staticHostMode
+                  ? 'Confirmez votre identité avec votre compte Google propriétaire ('
+                  : 'Étape 2 / 2 : Confirmez votre identité avec votre compte Google propriétaire ('}
                 <span className="font-mono-tabular text-[#1C1B18]">{ADMIN_EMAIL}</span>) afin
                 d’autoriser les écritures sécurisées dans la base de données.
               </p>
@@ -1387,7 +1399,12 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
                 </p>
               </div>
 
-              {envManaged ? (
+              {staticHostMode ? (
+                <div className="text-xs bg-[#F3F1EC] border border-stone-200 rounded-lg p-4 text-[#1C1B18]">
+                  L’accès administrateur est protégé par votre compte Google vérifié ({ADMIN_EMAIL})
+                  et les règles de sécurité Firestore.
+                </div>
+              ) : envManaged ? (
                 <div className="text-xs bg-[#F3F1EC] border border-stone-200 rounded-lg p-4 text-[#1C1B18]">
                   Votre mot de passe administrateur est actuellement défini via le secret serveur{' '}
                   <span className="font-mono-tabular font-medium">ADMIN_PASSWORD</span>. Vous
