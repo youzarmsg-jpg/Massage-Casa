@@ -280,7 +280,21 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
         );
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Échec de la connexion Google.');
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+        setAuthError(
+          `Domaine non autorisé (${host}). Ajoutez « ${host} » dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les popups pour ce site et réessayez.'
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Fenêtre de connexion fermée avant validation. Cliquez sur Confirmer avec Google pour réessayer.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Échec de la connexion Google.');
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -631,6 +645,11 @@ export function AdminDashboard({ onBackToPublic }: { onBackToPublic: () => void 
                   Étape 1 / 2 : Saisissez votre mot de passe fort administrateur pour déverrouiller
                   l’espace de gestion des annonces.
                 </p>
+                {envManaged && (
+                  <p className="text-[11px] text-[#5C5850] bg-[#F3F1EC] border border-stone-200 rounded-lg px-3 py-2">
+                    Mot de passe configuré via la variable secrète <span className="font-mono-tabular">ADMIN_PASSWORD</span>.
+                  </p>
+                )}
 
                 <div>
                   <label htmlFor="login-pwd" className="block text-xs font-medium text-[#1C1B18] mb-1.5">
